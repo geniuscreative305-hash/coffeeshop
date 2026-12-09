@@ -143,8 +143,10 @@ export const vouchers = pgTable("vouchers", {
 export const orders = pgTable("orders", {
   id: serial("id").primaryKey(),
   orderCode: varchar("order_code", { length: 32 }).notNull().unique(),
-  customerName: varchar("customer_name", { length: 150 }).notNull(),
-  customerPhone: varchar("customer_phone", { length: 40 }).notNull(),
+  customerName: text("customer_name").notNull(),
+  customerPhone: text("customer_phone").notNull(),
+  customerNameMasked: varchar("customer_name_masked", { length: 150 }),
+  customerPhoneMasked: varchar("customer_phone_masked", { length: 64 }),
   orderType: orderTypeEnum("order_type").notNull().default("Dine-In"),
   tableNumber: varchar("table_number", { length: 32 }),
   itemsJson: jsonb("items_json").$type<OrderItemJson[]>().notNull(),
@@ -209,6 +211,39 @@ export const adminUsers = pgTable("admin_users", {
   email: varchar("email", { length: 160 }).notNull().unique(),
   name: varchar("name", { length: 120 }).notNull(),
   passwordHash: text("password_hash").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 12. security_audit_logs
+export const securityAuditLogs = pgTable("security_audit_logs", {
+  id: serial("id").primaryKey(),
+  eventType: varchar("event_type", { length: 64 }).notNull(),
+  ipAddress: varchar("ip_address", { length: 64 }).notNull(),
+  userAgent: text("user_agent").notNull().default(""),
+  requestPath: varchar("request_path", { length: 255 }).notNull(),
+  payloadSnippet: varchar("payload_snippet", { length: 255 }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 13. blocked_ips
+export const blockedIps = pgTable("blocked_ips", {
+  id: serial("id").primaryKey(),
+  ipAddress: varchar("ip_address", { length: 64 }).notNull().unique(),
+  reason: varchar("reason", { length: 255 }).notNull(),
+  blockedUntil: timestamp("blocked_until", { withTimezone: true }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 14. admin_sessions
+export const adminSessions = pgTable("admin_sessions", {
+  id: varchar("id", { length: 64 }).primaryKey(),
+  adminIdentifier: varchar("admin_identifier", { length: 160 }).notNull(),
+  deviceInfo: text("device_info").notNull().default("Unknown Device"),
+  ipAddress: varchar("ip_address", { length: 64 }).notNull().default("unknown"),
+  isRevoked: boolean("is_revoked").notNull().default(false),
+  lastActiveAt: timestamp("last_active_at", { withTimezone: true }).notNull().defaultNow(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

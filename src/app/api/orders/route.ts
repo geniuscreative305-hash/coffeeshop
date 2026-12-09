@@ -11,6 +11,18 @@ import {
   type OrderItemJson,
 } from "@/db";
 import { getJakartaDateKey } from "@/lib/format";
+import {
+  encryptSensitiveField,
+  maskCustomerName,
+  maskCustomerPhone,
+} from "@/lib/crypto";
+import {
+  getClientIpFromHeaders,
+  getUserAgentFromHeaders,
+  hasInjectionSignature,
+  logSecurityEvent,
+  sanitizePlainText,
+} from "@/lib/security";
 
 const orderItemSchema = z.object({
   product_id: z.number().int().positive(),
@@ -49,6 +61,19 @@ export async function POST(request: Request) {
     }
 
     const input = parsed.data;
+    const rawCheck = `${input.customer_name} ${input.customer_phone} ${input.notes || ""}`;
+    if (hasInjectionSignature(rawCheck)) {
+      await logSecurityEvent({
+        eventType: "SQLI_XSS_BLOCKED",
+        ipAddress: getClientIpFromHeaders(request.headers),
+        userAgent: getUserAgentFromHeaders(request.headers),
+        requestPath: "/api/orders",
+        payloadSnippet: rawCheck.slice(0, 220),
+      });
+      return NextResponse.json({ error: "Input tidak valid." }, { status: 400 });
+    }
+    const cleanName = sanitizePlainText(input.customer_name);
+    const cleanPhone = sanitizePlainText(input.customer_phone);
     if (input.order_type === "Dine-In" && !input.table_number) {
       return NextResponse.json(
         { error: "Nomor meja wajib diisi untuk pesanan Dine-In." },
@@ -237,13 +262,15 @@ export async function POST(request: Request) {
       }
       const orderCode = `${prefix}${String(nextSeq).padStart(4, "0")}`;
 
-      // 6. Insert order
+      // 6. Insert order (encrypted PII + masked display)
       const [inserted] = await tx
         .insert(orders)
         .values({
           orderCode,
-          customerName: input.customer_name,
-          customerPhone: input.customer_phone,
+          customerName: encryptSensitiveField(cleanName),
+          customerPhone: encryptSensitiveField(cleanPhone),
+          customerNameMasked: maskCustomerName(cleanName),
+          customerPhoneMasked: maskCustomerPhone(cleanPhone),
           orderType: input.order_type,
           tableNumber: input.order_type === "Dine-In" ? input.table_number ?? null : null,
           itemsJson,
@@ -253,11 +280,15 @@ export async function POST(request: Request) {
           totalAmount,
           paymentMethod: input.payment_method,
           orderStatus: "Pending",
-          notes: input.notes || null,
+          notes: input.notes ? sanitizePlainText(input.notes) : null,
         })
         .returning();
 
-      return inserted;
+      return {
+        ...inserted,
+        customerName: cleanName,
+        customerPhone: cleanPhone,
+      };
     });
 
     revalidateTag("catalog");

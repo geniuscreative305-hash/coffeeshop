@@ -12,11 +12,21 @@ const globalForDb = globalThis as unknown as {
 };
 
 export function getPool(): Pool {
-  const connectionString = process.env.DATABASE_URL;
+  let connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     throw new Error(
       "DATABASE_URL is not set. Please configure your Neon PostgreSQL connection string in .env.local"
     );
+  }
+  // Enforce SSL (sslmode=require) for Neon/remote PostgreSQL connections
+  if (
+    !connectionString.includes("localhost") &&
+    !connectionString.includes("127.0.0.1") &&
+    !connectionString.includes("sslmode=")
+  ) {
+    connectionString += connectionString.includes("?")
+      ? "&sslmode=require"
+      : "?sslmode=require";
   }
   if (!globalForDb.pool) {
     globalForDb.pool = new Pool({ connectionString });

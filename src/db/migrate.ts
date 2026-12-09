@@ -141,13 +141,52 @@ async function migrate() {
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
-      -- Safe non-destructive column additions for existing orders table
+      -- Safe non-destructive column additions & widening for AES-256-GCM encrypted fields
+      ALTER TABLE orders ALTER COLUMN customer_name TYPE TEXT;
+      ALTER TABLE orders ALTER COLUMN customer_phone TYPE TEXT;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_name_masked VARCHAR(150);
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_phone_masked VARCHAR(64);
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status payment_status NOT NULL DEFAULT 'UNPAID';
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(120);
 
       CREATE UNIQUE INDEX IF NOT EXISTS orders_idempotency_key_idx ON orders (idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS security_audit_logs (
+        id SERIAL PRIMARY KEY,
+        event_type VARCHAR(64) NOT NULL,
+        ip_address VARCHAR(64) NOT NULL,
+        user_agent TEXT NOT NULL DEFAULT '',
+        request_path VARCHAR(255) NOT NULL,
+        payload_snippet VARCHAR(255),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS security_audit_logs_created_idx ON security_audit_logs (created_at DESC);
+      CREATE INDEX IF NOT EXISTS security_audit_logs_event_idx ON security_audit_logs (event_type);
+
+      CREATE TABLE IF NOT EXISTS blocked_ips (
+        id SERIAL PRIMARY KEY,
+        ip_address VARCHAR(64) NOT NULL UNIQUE,
+        reason VARCHAR(255) NOT NULL,
+        blocked_until TIMESTAMPTZ NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT true,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_sessions (
+        id VARCHAR(64) PRIMARY KEY,
+        admin_identifier VARCHAR(160) NOT NULL,
+        device_info TEXT NOT NULL DEFAULT 'Unknown Device',
+        ip_address VARCHAR(64) NOT NULL DEFAULT 'unknown',
+        is_revoked BOOLEAN NOT NULL DEFAULT false,
+        last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        expires_at TIMESTAMPTZ NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      CREATE INDEX IF NOT EXISTS admin_sessions_active_idx ON admin_sessions (admin_identifier, is_revoked);
 
       CREATE TABLE IF NOT EXISTS payment_transactions (
         id SERIAL PRIMARY KEY,

@@ -6,6 +6,11 @@ import {
   applyPaymentFailureOrExpiry,
   applyPaymentSettlement,
 } from "@/lib/payment-sync";
+import {
+  decryptSensitiveField,
+  maskCustomerName,
+  maskCustomerPhone,
+} from "@/lib/crypto";
 
 export async function GET(
   _request: Request,
@@ -95,8 +100,17 @@ export async function GET(
       .orderBy(desc(paymentTransactions.attemptNumber))
       .limit(1);
 
+    const finalOrder = freshOrder ?? order;
     return NextResponse.json({
-      order: freshOrder ?? order,
+      order: {
+        ...finalOrder,
+        customerName:
+          finalOrder.customerNameMasked ||
+          maskCustomerName(decryptSensitiveField(finalOrder.customerName)),
+        customerPhone:
+          finalOrder.customerPhoneMasked ||
+          maskCustomerPhone(decryptSensitiveField(finalOrder.customerPhone)),
+      },
       activeTransaction: freshTx ?? latestTx ?? null,
     });
   } catch (err) {

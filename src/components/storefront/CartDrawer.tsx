@@ -107,6 +107,7 @@ export function CartDrawer({
   const [manualTable, setManualTable] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<"Cash" | "QRIS" | "Transfer">("QRIS");
   const [notes, setNotes] = useState("");
+  const [honeypot, setHoneypot] = useState("");
 
   const [voucherInput, setVoucherInput] = useState("");
   const [appliedVoucher, setAppliedVoucher] = useState<{
@@ -188,7 +189,11 @@ export function CartDrawer({
               showToast(`Pembayaran ${orderCode} LUNAS! Pesanan masuk ke dapur.`, "success");
               onOrderSuccess();
             }
-            return data.order;
+            return {
+              ...data.order,
+              customerName: prev?.customerName || data.order.customerName,
+              customerPhone: prev?.customerPhone || data.order.customerPhone,
+            };
           });
           if (data.activeTransaction?.snapToken) {
             setActiveSnapToken(data.activeTransaction.snapToken);
@@ -294,6 +299,7 @@ export function CartDrawer({
           payment_method: paymentMethod,
           voucher_code: appliedVoucher?.code || null,
           notes: notes.trim() || null,
+          company_website: honeypot,
           items: items.map((i) => ({
             product_id: i.productId,
             qty: i.qty,
@@ -667,6 +673,19 @@ export function CartDrawer({
           </div>
         ) : (
           <form onSubmit={handleCheckout} className="flex-1 flex flex-col overflow-hidden">
+            {/* CSS-hidden honeypot input (NOT type="hidden") */}
+            <div aria-hidden="true" className="sr-only">
+              <label htmlFor="checkout-company-website">Company Website</label>
+              <input
+                id="checkout-company-website"
+                name="company_website"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={honeypot}
+                onChange={(e) => setHoneypot(e.target.value)}
+              />
+            </div>
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {/* Cart Items */}
               <div className="space-y-3">

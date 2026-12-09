@@ -3,6 +3,7 @@ import { and, desc, gte, lte } from "drizzle-orm";
 import { db, orders } from "@/db";
 import { getAdminSession } from "@/lib/auth";
 import { getJakartaDateKey } from "@/lib/format";
+import { decryptSensitiveField } from "@/lib/crypto";
 
 export async function GET(request: Request) {
   const session = await getAdminSession();
@@ -93,7 +94,11 @@ export async function GET(request: Request) {
         total: data.total,
         count: data.count,
       })),
-      orders: rows,
+      orders: rows.map((r) => ({
+        ...r,
+        customerName: decryptSensitiveField(r.customerName),
+        customerPhone: decryptSensitiveField(r.customerPhone),
+      })),
     });
   } catch (err) {
     console.error("Dashboard error:", err);

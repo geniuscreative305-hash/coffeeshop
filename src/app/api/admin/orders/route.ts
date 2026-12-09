@@ -3,6 +3,7 @@ import { desc, eq } from "drizzle-orm";
 import { db, orders } from "@/db";
 import { getAdminSession } from "@/lib/auth";
 import { releaseExpiredOrders } from "@/lib/payment-sync";
+import { decryptSensitiveField } from "@/lib/crypto";
 
 export async function GET(request: Request) {
   const session = await getAdminSession();
@@ -28,7 +29,13 @@ export async function GET(request: Request) {
             .limit(150)
         : await db.select().from(orders).orderBy(desc(orders.createdAt)).limit(150);
 
-    return NextResponse.json({ orders: rows });
+    const decryptedRows = rows.map((r) => ({
+      ...r,
+      customerName: decryptSensitiveField(r.customerName),
+      customerPhone: decryptSensitiveField(r.customerPhone),
+    }));
+
+    return NextResponse.json({ orders: decryptedRows });
   } catch (err) {
     console.error("Fetch orders error:", err);
     return NextResponse.json({ error: "Gagal memuat daftar pesanan." }, { status: 500 });

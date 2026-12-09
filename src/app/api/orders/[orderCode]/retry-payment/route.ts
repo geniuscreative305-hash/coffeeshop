@@ -7,6 +7,11 @@ import {
   createSnapTransaction,
   getPaymentExpiryMinutes,
 } from "@/lib/midtrans";
+import {
+  decryptSensitiveField,
+  maskCustomerName,
+  maskCustomerPhone,
+} from "@/lib/crypto";
 
 export async function POST(
   request: Request,
@@ -77,7 +82,15 @@ export async function POST(
 
       revalidateTag("catalog");
       return NextResponse.json({
-        order: updatedOrder,
+        order: {
+          ...updatedOrder,
+          customerName:
+            updatedOrder.customerNameMasked ||
+            maskCustomerName(decryptSensitiveField(updatedOrder.customerName)),
+          customerPhone:
+            updatedOrder.customerPhoneMasked ||
+            maskCustomerPhone(decryptSensitiveField(updatedOrder.customerPhone)),
+        },
         snapToken: null,
         midtransOrderId: null,
       });
@@ -112,11 +125,14 @@ export async function POST(
       });
     }
 
+    const plainName = decryptSensitiveField(order.customerName);
+    const plainPhone = decryptSensitiveField(order.customerPhone);
+
     const snapRes = await createSnapTransaction({
       midtransOrderId,
       grossAmount: order.totalAmount,
-      customerName: order.customerName,
-      customerPhone: order.customerPhone,
+      customerName: plainName,
+      customerPhone: plainPhone,
       items: snapItems,
       expiryMinutes,
     });
@@ -144,7 +160,13 @@ export async function POST(
 
     revalidateTag("catalog");
     return NextResponse.json({
-      order: updatedOrder,
+      order: {
+        ...updatedOrder,
+        customerName:
+          updatedOrder.customerNameMasked || maskCustomerName(plainName),
+        customerPhone:
+          updatedOrder.customerPhoneMasked || maskCustomerPhone(plainPhone),
+      },
       snapToken: snapRes.token,
       midtransOrderId,
     });

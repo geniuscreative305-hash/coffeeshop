@@ -16,6 +16,22 @@ import {
   createSnapTransaction,
   getPaymentExpiryMinutes,
 } from "@/lib/midtrans";
+import {
+  decryptSensitiveField,
+  encryptSensitiveField,
+  maskCustomerName,
+  maskCustomerPhone,
+} from "@/lib/crypto";
+import {
+  blockIpAddress,
+  checkRateLimit,
+  getClientIpFromHeaders,
+  getUserAgentFromHeaders,
+  hasInjectionSignature,
+  isIpBlocked,
+  logSecurityEvent,
+  sanitizePlainText,
+} from "@/lib/security";
 
 const orderItemSchema = z.object({
   product_id: z.number().int().positive(),
@@ -40,12 +56,52 @@ const checkoutSchema = z.object({
   payment_method: z.enum(["Cash", "QRIS", "Transfer"]),
   voucher_code: z.string().trim().max(64).nullable().optional(),
   notes: z.string().trim().max(500).nullable().optional(),
+  company_website: z.string().max(200).optional(),
   items: z.array(orderItemSchema).min(1, "Keranjang tidak boleh kosong"),
 });
 
 export async function POST(request: Request) {
+  const ip = getClientIpFromHeaders(request.headers);
+  const ua = getUserAgentFromHeaders(request.headers);
+
   try {
+    if (await isIpBlocked(ip)) {
+      return NextResponse.json(
+        { error: "Akses sementara diblokir oleh firewall keamanan." },
+        { status: 403 }
+      );
+    }
+
+    const rate = checkRateLimit(`checkout:${ip}`, 15, 10 * 60 * 1000);
+    if (!rate.allowed) {
+      await logSecurityEvent({
+        eventType: "RATE_LIMIT_EXCEEDED",
+        ipAddress: ip,
+        userAgent: ua,
+        requestPath: "/api/orders/checkout",
+        payloadSnippet: "Exceeded 15 checkout attempts / 10m",
+      });
+      return NextResponse.json(
+        { error: "Terlalu banyak permintaan checkout. Coba beberapa menit lagi." },
+        { status: 429 }
+      );
+    }
+
     const raw = await request.json();
+
+    // Silent honeypot trap check
+    if (typeof raw?.company_website === "string" && raw.company_website.trim() !== "") {
+      await logSecurityEvent({
+        eventType: "HONEYPOT_TRIGGERED",
+        ipAddress: ip,
+        userAgent: ua,
+        requestPath: "/api/orders/checkout",
+        payloadSnippet: `bot_field=${raw.company_website.slice(0, 100)}`,
+      });
+      await blockIpAddress(ip, "Checkout honeypot triggered", 24);
+      return NextResponse.json({ error: "Data pesanan tidak dapat diproses." }, { status: 400 });
+    }
+
     const parsed = checkoutSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json(
@@ -55,7 +111,34 @@ export async function POST(request: Request) {
     }
 
     const input = parsed.data;
-    if (input.order_type === "Dine-In" && !input.table_number) {
+    const rawCheckFields = [
+      input.customer_name,
+      input.customer_phone,
+      input.notes || "",
+      input.voucher_code || "",
+      input.table_number || "",
+    ].join(" ");
+
+    if (hasInjectionSignature(rawCheckFields)) {
+      await logSecurityEvent({
+        eventType: "SQLI_XSS_BLOCKED",
+        ipAddress: ip,
+        userAgent: ua,
+        requestPath: "/api/orders/checkout",
+        payloadSnippet: rawCheckFields.slice(0, 220),
+      });
+      return NextResponse.json(
+        { error: "Input mengandung karakter yang tidak diizinkan." },
+        { status: 400 }
+      );
+    }
+
+    const cleanCustomerName = sanitizePlainText(input.customer_name);
+    const cleanCustomerPhone = sanitizePlainText(input.customer_phone);
+    const cleanNotes = input.notes ? sanitizePlainText(input.notes) : null;
+    const cleanTable = input.table_number ? sanitizePlainText(input.table_number) : null;
+
+    if (input.order_type === "Dine-In" && !cleanTable) {
       return NextResponse.json(
         { error: "Nomor meja wajib diisi untuk pesanan Dine-In." },
         { status: 400 }
@@ -83,7 +166,11 @@ export async function POST(request: Request) {
         .limit(1);
 
       return NextResponse.json({
-        order: existingOrder,
+        order: {
+          ...existingOrder,
+          customerName: decryptSensitiveField(existingOrder.customerName),
+          customerPhone: decryptSensitiveField(existingOrder.customerPhone),
+        },
         snapToken: activeTx?.snapToken ?? null,
         midtransOrderId: activeTx?.midtransOrderId ?? null,
         idempotentReplay: true,
@@ -267,10 +354,12 @@ export async function POST(request: Request) {
         .insert(orders)
         .values({
           orderCode,
-          customerName: input.customer_name,
-          customerPhone: input.customer_phone,
+          customerName: encryptSensitiveField(cleanCustomerName),
+          customerPhone: encryptSensitiveField(cleanCustomerPhone),
+          customerNameMasked: maskCustomerName(cleanCustomerName),
+          customerPhoneMasked: maskCustomerPhone(cleanCustomerPhone),
           orderType: input.order_type,
-          tableNumber: input.order_type === "Dine-In" ? input.table_number ?? null : null,
+          tableNumber: input.order_type === "Dine-In" ? cleanTable : null,
           itemsJson,
           subtotal,
           voucherCode: appliedVoucherCode,
@@ -282,7 +371,7 @@ export async function POST(request: Request) {
           paymentExpiresAt,
           idempotencyKey: input.idempotency_key,
           orderStatus: isCash ? "Pending" : "AWAITING_PAYMENT",
-          notes: input.notes || null,
+          notes: cleanNotes,
         })
         .returning();
 
@@ -330,8 +419,8 @@ export async function POST(request: Request) {
         const snapRes = await createSnapTransaction({
           midtransOrderId,
           grossAmount: txResult.order.totalAmount,
-          customerName: txResult.order.customerName,
-          customerPhone: txResult.order.customerPhone,
+          customerName: cleanCustomerName,
+          customerPhone: cleanCustomerPhone,
           items: snapItems,
           expiryMinutes,
         });
@@ -380,7 +469,11 @@ export async function POST(request: Request) {
     revalidateTag("catalog");
     return NextResponse.json(
       {
-        order: txResult.order,
+        order: {
+          ...txResult.order,
+          customerName: cleanCustomerName,
+          customerPhone: cleanCustomerPhone,
+        },
         snapToken,
         midtransOrderId,
         idempotentReplay: false,

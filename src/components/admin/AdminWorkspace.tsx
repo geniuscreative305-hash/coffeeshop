@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   RefreshCw,
+  ShieldCheck,
 } from "lucide-react";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
 import { useToast } from "@/components/ui/ToastProvider";
@@ -30,9 +31,17 @@ import {
 } from "@/components/ui/PrintableDocument";
 import { MenuManagerPanel } from "./MenuManagerPanel";
 import { QrTablePanel } from "./QrTablePanel";
+import { SecurityPanel } from "./SecurityPanel";
 import type { OrderItemJson } from "@/db/schema";
 
-type AdminTab = "dashboard" | "orders" | "menu" | "promo-qr" | "audit" | "settings";
+type AdminTab =
+  | "dashboard"
+  | "orders"
+  | "menu"
+  | "promo-qr"
+  | "audit"
+  | "security"
+  | "settings";
 
 interface OrderRow {
   id: number;
@@ -105,13 +114,15 @@ interface AuditRow {
 export function AdminWorkspace({
   adminName,
   adminEmail,
+  initialTab = "dashboard",
 }: {
   adminName: string;
   adminEmail: string;
+  initialTab?: AdminTab;
 }) {
   const router = useRouter();
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<AdminTab>("dashboard");
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab);
 
   // Print isolation state
   const [paperSize, setPaperSize] = useState<PaperSize>("A4");
@@ -496,6 +507,7 @@ export function AdminWorkspace({
     { id: "menu", label: "Menu, Stok & Varian", icon: <Coffee className="w-4 h-4" /> },
     { id: "promo-qr", label: "Promo, Voucher & QR", icon: <TicketPercent className="w-4 h-4" /> },
     { id: "audit", label: "Audit Log", icon: <History className="w-4 h-4" /> },
+    { id: "security", label: "Keamanan & Firewall", icon: <ShieldCheck className="w-4 h-4" /> },
     { id: "settings", label: "Pengaturan Toko", icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -1181,6 +1193,9 @@ export function AdminWorkspace({
               </div>
             </div>
           )}
+
+          {/* 5B. SECURITY & FIREWALL */}
+          {activeTab === "security" && <SecurityPanel />}
 
           {/* 6. STORE SETTINGS */}
           {activeTab === "settings" && (

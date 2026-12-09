@@ -441,6 +441,35 @@ export function StorefrontClient({
 
         {mobileTab === "home" && (
           <>
+            {/* Mobile Clean Hero Intro (Responsive Typography & Touch Targets >= 44px) */}
+            <section className="space-y-3 pt-1">
+              <h1 className="font-serif text-[1.75rem] sm:text-3xl font-bold text-ink leading-[1.2] tracking-[-0.02em]">
+                {catalog.settings.tagline}
+              </h1>
+              <p className="text-sm text-[#5C4D42] leading-relaxed max-w-[54ch]">
+                Setiap cangkir diseduh segar dari biji kopi pilihan Nusantara bersama pastry
+                panggang hangat setiap pagi.
+              </p>
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMobileTab("menu")}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-espresso hover:bg-espresso-hover text-white text-xs font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-espresso/40 shadow-xs"
+                >
+                  <span>Jelajahi Menu</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTab("promo")}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-sand hover:border-caramel text-ink text-xs font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel/40"
+                >
+                  <Gift className="w-3.5 h-3.5 text-caramel" />
+                  <span>Promo &amp; Voucher</span>
+                </button>
+              </div>
+            </section>
+
             {/* Hero Promo Banner Slider (16:9) */}
             {catalog.promos.length > 0 && (
               <section className="space-y-2.5">
@@ -451,16 +480,16 @@ export function StorefrontClient({
                     alt={catalog.promos[activePromoIdx].title}
                     className="w-full h-full object-cover"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-r from-ink/85 via-ink/50 to-transparent p-5 flex flex-col justify-end text-white">
+                  <div className="absolute inset-0 bg-gradient-to-r from-ink/85 via-ink/50 to-transparent p-4 sm:p-5 flex flex-col justify-end text-white">
                     {catalog.promos[activePromoIdx].discountText && (
                       <span className="inline-block w-fit px-2.5 py-0.5 rounded-full bg-caramel text-[10px] font-bold uppercase tracking-wider mb-1.5">
                         {catalog.promos[activePromoIdx].discountText}
                       </span>
                     )}
-                    <h2 className="font-serif text-xl font-bold leading-tight">
+                    <h2 className="font-serif text-lg sm:text-xl font-bold leading-snug line-clamp-2">
                       {catalog.promos[activePromoIdx].title}
                     </h2>
-                    <p className="text-xs text-cream/85 mt-1 line-clamp-2 max-w-[85%]">
+                    <p className="text-xs text-cream/85 mt-1 line-clamp-2 max-w-[90%]">
                       {catalog.promos[activePromoIdx].subtitle}
                     </p>
                   </div>
@@ -751,26 +780,22 @@ export function StorefrontClient({
         {/* Full-Width Split Hero Section */}
         <section
           id="hero-desktop"
-          className="w-full px-6 xl:px-10 py-8 xl:py-10 grid grid-cols-12 gap-8 items-center border-b border-sand bg-gradient-to-br from-cream via-white to-cream"
+          className="w-full px-6 xl:px-10 py-10 xl:py-12 grid grid-cols-12 gap-8 items-center border-b border-sand bg-gradient-to-br from-cream via-white to-cream"
         >
           <div className="col-span-6 xl:col-span-7 space-y-5 pr-4">
-            <span className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-espresso/10 text-espresso text-xs font-bold uppercase tracking-wider">
-              <Sparkles className="w-3.5 h-3.5" />
-              Artisanal Roastery &amp; Bakery
-            </span>
-            <h1 className="font-serif text-4xl xl:text-5xl font-bold text-ink leading-[1.15]">
+            <h1 className="font-serif text-4xl xl:text-[2.75rem] font-bold text-ink leading-[1.15] tracking-[-0.02em]">
               {catalog.settings.tagline}
             </h1>
-            <p className="text-base xl:text-lg text-ink-muted max-w-2xl leading-relaxed">
+            <p className="max-w-[54ch] text-base leading-relaxed text-[#5C4D42]">
               Setiap cangkir diseduh segar dari biji kopi pilihan Nusantara bersama pastry
               panggang hangat setiap pagi. Pesan langsung dari meja Anda atau ambil tanpa
               antre.
             </p>
-            <div className="flex flex-wrap items-center gap-4 pt-2">
+            <div className="flex flex-wrap items-center gap-3.5 pt-2">
               <button
                 type="button"
                 onClick={() => scrollToSection("menu-desktop")}
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-espresso hover:bg-espresso-hover text-white text-sm font-semibold transition-colors shadow-sm"
+                className="min-h-[44px] inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-espresso hover:bg-espresso-hover text-white text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-espresso/40 shadow-sm hover:shadow-md"
               >
                 <span>Jelajahi Menu Kami</span>
                 <ArrowRight className="w-4 h-4" />
@@ -778,7 +803,7 @@ export function StorefrontClient({
               <button
                 type="button"
                 onClick={() => scrollToSection("promo-desktop")}
-                className="inline-flex items-center gap-2 px-6 py-3.5 rounded-xl bg-white border border-sand hover:border-caramel text-ink text-sm font-semibold transition-colors"
+                className="min-h-[44px] inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-white border border-sand hover:border-caramel hover:bg-cream/50 text-ink text-sm font-semibold transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel/40"
               >
                 <Gift className="w-4 h-4 text-caramel" />
                 <span>Lihat Promo &amp; Voucher</span>
