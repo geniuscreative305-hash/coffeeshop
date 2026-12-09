@@ -47,7 +47,9 @@ interface OrderRow {
   discountAmount: number;
   totalAmount: number;
   paymentMethod: "Cash" | "QRIS" | "Transfer";
-  orderStatus: "Pending" | "Brewing" | "Ready" | "Completed" | "Cancelled";
+  paymentStatus: "UNPAID" | "PENDING_PAYMENT" | "PAID" | "FAILED" | "EXPIRED" | "REFUNDED";
+  paidAt: string | null;
+  orderStatus: "AWAITING_PAYMENT" | "Pending" | "Brewing" | "Ready" | "Completed" | "Cancelled";
   notes: string | null;
   createdAt: string;
 }
@@ -60,6 +62,8 @@ interface DashboardData {
     netRevenue: number;
     completedCount: number;
     activeCount: number;
+    unpaidAmount: number;
+    unpaidCount: number;
     totalOrders: number;
   };
   byCategory: { category: string; total: number }[];
@@ -227,6 +231,38 @@ export function AdminWorkspace({
     if (activeTab === "audit") loadAuditLogs();
   }, [activeTab, loadDashboard, loadOrders, loadPromosAndVouchers, loadAuditLogs]);
 
+  // Auto-refresh Live Order Board every 6 seconds
+  useEffect(() => {
+    if (activeTab !== "orders") return;
+    const interval = setInterval(() => {
+      loadOrders();
+    }, 6000);
+    return () => clearInterval(interval);
+  }, [activeTab, loadOrders]);
+
+  const handleConfirmCashPaid = async (order: OrderRow) => {
+    const prevOrders = [...orders];
+    setOrders((curr) =>
+      curr.map((o) =>
+        o.id === order.id ? { ...o, paymentStatus: "PAID", paidAt: new Date().toISOString() } : o
+      )
+    );
+
+    const res = await fetch(`/api/admin/orders/${order.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "confirm_cash_paid" }),
+    });
+
+    if (!res.ok) {
+      setOrders(prevOrders);
+      showToast("Gagal mengonfirmasi pembayaran tunai.", "error");
+      return;
+    }
+
+    showToast(`Pembayaran tunai ${order.orderCode} dikonfirmasi LUNAS.`, "success");
+  };
+
   // Optimistic order status update
   const handleOrderStatusChange = async (
     order: OrderRow,
@@ -324,6 +360,7 @@ export function AdminWorkspace({
       Tipe: o.orderType,
       Meja: o.tableNumber || "-",
       Metode: o.paymentMethod,
+      "Status Bayar": o.paymentStatus,
       Status: o.orderStatus,
       Subtotal: o.subtotal,
       Diskon: o.discountAmount,
@@ -332,9 +369,10 @@ export function AdminWorkspace({
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(txRows), "Transaksi");
 
     const summaryRows = [
-      { Metrik: "Omzet Kotor", Nilai: dashboard.summary.grossRevenue },
-      { Metrik: "Total Diskon", Nilai: dashboard.summary.totalDiscount },
-      { Metrik: "Omzet Bersih", Nilai: dashboard.summary.netRevenue },
+      { Metrik: "Omzet Kotor (Lunas/PAID)", Nilai: dashboard.summary.grossRevenue },
+      { Metrik: "Total Diskon (Lunas/PAID)", Nilai: dashboard.summary.totalDiscount },
+      { Metrik: "Omzet Bersih (Lunas/PAID)", Nilai: dashboard.summary.netRevenue },
+      { Metrik: "Belum Lunas / Pending Bayar", Nilai: dashboard.summary.unpaidAmount },
       { Metrik: "Transaksi Sukses", Nilai: dashboard.summary.completedCount },
       ...dashboard.byCategory.map((c) => ({
         Metrik: `Kategori: ${c.category}`,
@@ -360,6 +398,7 @@ export function AdminWorkspace({
       "Tipe",
       "Meja",
       "Metode",
+      "Status Bayar",
       "Status",
       "Subtotal",
       "Diskon",
@@ -372,6 +411,7 @@ export function AdminWorkspace({
       o.orderType,
       o.tableNumber || "-",
       o.paymentMethod,
+      o.paymentStatus,
       o.orderStatus,
       o.subtotal,
       o.discountAmount,
@@ -549,23 +589,29 @@ export function AdminWorkspace({
               {dashboard && (
                 <>
                   {/* Metric Cards Grid */}
-                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
                     <div className="bg-white rounded-2xl border border-sand p-4 shadow-card">
-                      <p className="text-[11px] font-bold uppercase text-ink-muted">Omzet Kotor</p>
+                      <p className="text-[11px] font-bold uppercase text-ink-muted">Omzet Kotor (Lunas)</p>
                       <p className="text-lg font-bold text-ink mt-1">
                         {formatRupiah(dashboard.summary.grossRevenue)}
                       </p>
                     </div>
                     <div className="bg-white rounded-2xl border border-sand p-4 shadow-card">
-                      <p className="text-[11px] font-bold uppercase text-ink-muted">Diskon Voucher</p>
+                      <p className="text-[11px] font-bold uppercase text-ink-muted">Diskon (Lunas)</p>
                       <p className="text-lg font-bold text-rose-700 mt-1">
                         -{formatRupiah(dashboard.summary.totalDiscount)}
                       </p>
                     </div>
                     <div className="bg-white rounded-2xl border border-sand p-4 shadow-card">
-                      <p className="text-[11px] font-bold uppercase text-ink-muted">Omzet Bersih</p>
+                      <p className="text-[11px] font-bold uppercase text-ink-muted">Omzet Bersih (Lunas)</p>
                       <p className="text-lg font-bold text-espresso mt-1">
                         {formatRupiah(dashboard.summary.netRevenue)}
+                      </p>
+                    </div>
+                    <div className="bg-white rounded-2xl border border-amber-200 bg-amber-50/50 p-4 shadow-card">
+                      <p className="text-[11px] font-bold uppercase text-amber-800">Belum Lunas ({dashboard.summary.unpaidCount})</p>
+                      <p className="text-lg font-bold text-amber-900 mt-1">
+                        {formatRupiah(dashboard.summary.unpaidAmount)}
                       </p>
                     </div>
                     <div className="bg-white rounded-2xl border border-sand p-4 shadow-card">
@@ -687,7 +733,7 @@ export function AdminWorkspace({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {["ALL", "Pending", "Brewing", "Ready", "Completed", "Cancelled"].map((st) => (
+                  {["ALL", "AWAITING_PAYMENT", "Pending", "Brewing", "Ready", "Completed", "Cancelled"].map((st) => (
                     <button
                       key={st}
                       type="button"
@@ -733,11 +779,45 @@ export function AdminWorkspace({
                         </span>
                       </div>
 
-                      <div className="text-xs">
+                      <div className="text-xs space-y-1.5">
                         <p className="font-bold text-ink">
                           {ord.customerName} ({ord.customerPhone})
                         </p>
-                        <p className="text-ink-muted">Bayar: {ord.paymentMethod}</p>
+
+                        {/* Payment Status Badge */}
+                        {ord.paymentStatus === "PAID" ? (
+                          <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold">
+                            LUNAS • {ord.paymentMethod === "Cash" ? "CASH" : `${ord.paymentMethod} (Midtrans)`}
+                          </span>
+                        ) : ord.paymentStatus === "PENDING_PAYMENT" ? (
+                          <div className="space-y-1">
+                            <span className="inline-block px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold">
+                              MENUNGGU PEMBAYARAN (Midtrans)
+                            </span>
+                            <p className="text-[10px] font-semibold text-amber-800">
+                              Jangan diseduh sebelum status LUNAS.
+                            </p>
+                          </div>
+                        ) : ord.paymentStatus === "UNPAID" ? (
+                          <div className="space-y-1.5">
+                            <span className="inline-block px-2.5 py-1 rounded-lg bg-orange-100 text-orange-900 border border-orange-300 text-[11px] font-bold">
+                              BELUM BAYAR • CASH DI KASIR
+                            </span>
+                            {ord.orderStatus !== "Cancelled" && (
+                              <button
+                                type="button"
+                                onClick={() => handleConfirmCashPaid(ord)}
+                                className="block w-full py-1.5 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold transition-colors"
+                              >
+                                Konfirmasi Terima Tunai (Lunas)
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-block px-2.5 py-1 rounded-lg bg-rose-100 text-rose-900 border border-rose-300 text-[11px] font-bold">
+                            {ord.paymentStatus === "EXPIRED" ? "KEDALUWARSA" : "GAGAL"}
+                          </span>
+                        )}
                       </div>
 
                       <div className="border-t border-sand pt-2 space-y-1 text-xs">
@@ -777,6 +857,7 @@ export function AdminWorkspace({
                           }
                           className="flex-1 px-3 py-2 rounded-xl border border-sand bg-cream/60 text-xs font-bold text-ink"
                         >
+                          <option value="AWAITING_PAYMENT">AWAITING_PAYMENT</option>
                           <option value="Pending">Pending</option>
                           <option value="Brewing">Brewing</option>
                           <option value="Ready">Ready</option>

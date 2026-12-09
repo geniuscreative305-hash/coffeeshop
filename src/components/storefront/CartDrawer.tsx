@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   X,
   Trash2,
@@ -12,11 +12,32 @@ import {
   MapPin,
   Loader2,
   ShoppingBag,
+  Clock,
+  RefreshCw,
+  ExternalLink,
+  CreditCard,
+  AlertTriangle,
 } from "lucide-react";
 import type { CartItem } from "@/lib/types";
 import type { CatalogStoreSettings } from "@/lib/catalog";
 import { formatRupiah, formatWibDateTime } from "@/lib/format";
 import { useToast } from "@/components/ui/ToastProvider";
+
+declare global {
+  interface Window {
+    snap?: {
+      pay: (
+        token: string,
+        callbacks?: {
+          onSuccess?: (result: unknown) => void;
+          onPending?: (result: unknown) => void;
+          onError?: (result: unknown) => void;
+          onClose?: () => void;
+        }
+      ) => void;
+    };
+  }
+}
 
 interface CreatedOrderReceipt {
   orderCode: string;
@@ -25,6 +46,10 @@ interface CreatedOrderReceipt {
   orderType: string;
   tableNumber: string | null;
   paymentMethod: string;
+  paymentStatus: "UNPAID" | "PENDING_PAYMENT" | "PAID" | "FAILED" | "EXPIRED" | "REFUNDED";
+  orderStatus: string;
+  paidAt: string | null;
+  paymentExpiresAt: string | null;
   subtotal: number;
   voucherCode: string | null;
   discountAmount: number;
@@ -52,6 +77,13 @@ interface CartDrawerProps {
   onOrderSuccess: () => void;
 }
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `idem-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export function CartDrawer({
   isOpen,
   onClose,
@@ -65,6 +97,7 @@ export function CartDrawer({
   onOrderSuccess,
 }: CartDrawerProps) {
   const { showToast } = useToast();
+  const isSandboxMode = process.env.NEXT_PUBLIC_MIDTRANS_IS_PRODUCTION !== "true";
 
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -82,13 +115,128 @@ export function CartDrawer({
   } | null>(null);
   const [isValidatingVoucher, setIsValidatingVoucher] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [receipt, setReceipt] = useState<CreatedOrderReceipt | null>(null);
+
+  // Idempotency key for current checkout session
+  const [idempotencyKey, setIdempotencyKey] = useState<string>(() => generateIdempotencyKey());
+
+  // Order & Midtrans Snap state
+  const [activeOrder, setActiveOrder] = useState<CreatedOrderReceipt | null>(null);
+  const [activeSnapToken, setActiveSnapToken] = useState<string | null>(null);
+  const [isSyncingStatus, setIsSyncingStatus] = useState(false);
+  const [isRetryingPayment, setIsRetryingPayment] = useState(false);
+  const [remainingSeconds, setRemainingSeconds] = useState<number>(0);
+
+  const snapScriptLoaded = useRef(false);
+
+  // Dynamically load Midtrans snap.js
+  useEffect(() => {
+    const clientKey = process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY;
+    if (!clientKey || snapScriptLoaded.current) return;
+    if (document.getElementById("midtrans-snap-script")) {
+      snapScriptLoaded.current = true;
+      return;
+    }
+
+    const script = document.createElement("script");
+    script.id = "midtrans-snap-script";
+    script.src = isSandboxMode
+      ? "https://app.sandbox.midtrans.com/snap/snap.js"
+      : "https://app.midtrans.com/snap/snap.js";
+    script.setAttribute("data-client-key", clientKey);
+    script.async = true;
+    document.body.appendChild(script);
+    snapScriptLoaded.current = true;
+  }, [isSandboxMode]);
 
   useEffect(() => {
-    if (boundTable) {
-      setOrderType("Dine-In");
-    }
+    if (boundTable) setOrderType("Dine-In");
   }, [boundTable]);
+
+  // Countdown timer for PENDING_PAYMENT
+  useEffect(() => {
+    if (!activeOrder || activeOrder.paymentStatus !== "PENDING_PAYMENT" || !activeOrder.paymentExpiresAt) {
+      setRemainingSeconds(0);
+      return;
+    }
+
+    const updateTimer = () => {
+      const diff = Math.max(
+        0,
+        Math.floor((new Date(activeOrder.paymentExpiresAt!).getTime() - Date.now()) / 1000)
+      );
+      setRemainingSeconds(diff);
+    };
+
+    updateTimer();
+    const timer = setInterval(updateTimer, 1000);
+    return () => clearInterval(timer);
+  }, [activeOrder]);
+
+  // Sync status helper
+  const syncOrderStatus = useCallback(
+    async (orderCode: string, silent = false) => {
+      if (!silent) setIsSyncingStatus(true);
+      try {
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderCode)}/status`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.order) {
+          setActiveOrder((prev) => {
+            if (prev?.paymentStatus !== "PAID" && data.order.paymentStatus === "PAID") {
+              showToast(`Pembayaran ${orderCode} LUNAS! Pesanan masuk ke dapur.`, "success");
+              onOrderSuccess();
+            }
+            return data.order;
+          });
+          if (data.activeTransaction?.snapToken) {
+            setActiveSnapToken(data.activeTransaction.snapToken);
+          }
+        }
+      } catch {
+        // Ignore transient polling errors
+      } finally {
+        if (!silent) setIsSyncingStatus(false);
+      }
+    },
+    [onOrderSuccess, showToast]
+  );
+
+  // Real-time auto-polling every 3s while awaiting payment
+  useEffect(() => {
+    if (!isOpen || !activeOrder || activeOrder.paymentStatus !== "PENDING_PAYMENT") return;
+    const poller = setInterval(() => {
+      syncOrderStatus(activeOrder.orderCode, true);
+    }, 3000);
+    return () => clearInterval(poller);
+  }, [isOpen, activeOrder, syncOrderStatus]);
+
+  const openSnapPopup = useCallback(
+    (snapToken: string, orderCode: string) => {
+      if (!window.snap) {
+        showToast("Skrip Midtrans Snap sedang dimuat, coba klik Lanjutkan Pembayaran.", "info");
+        return;
+      }
+      window.snap.pay(snapToken, {
+        onSuccess: () => {
+          syncOrderStatus(orderCode, false);
+        },
+        onPending: () => {
+          showToast("Menunggu pembayaran Anda diselesaikan.", "info");
+          syncOrderStatus(orderCode, true);
+        },
+        onError: () => {
+          showToast("Pembayaran gagal atau dibatalkan. Anda dapat mencoba lagi atau ganti metode.", "error");
+          syncOrderStatus(orderCode, true);
+        },
+        onClose: () => {
+          showToast("Jendela pembayaran ditutup. Anda dapat melanjutkan atau mengganti metode.", "info");
+        },
+      });
+    },
+    [showToast, syncOrderStatus]
+  );
 
   const subtotal = items.reduce((sum, item) => sum + item.unitTotal * item.qty, 0);
   const discountAmount = appliedVoucher ? Math.min(appliedVoucher.discountAmount, subtotal) : 0;
@@ -134,10 +282,11 @@ export function CartDrawer({
 
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/orders", {
+      const res = await fetch("/api/orders/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          idempotency_key: idempotencyKey,
           customer_name: customerName.trim(),
           customer_phone: customerPhone.trim(),
           order_type: orderType,
@@ -159,16 +308,60 @@ export function CartDrawer({
         return;
       }
 
-      setReceipt(data.order);
+      setActiveOrder(data.order);
+      setActiveSnapToken(data.snapToken || null);
       onClearCart();
       setAppliedVoucher(null);
       setVoucherInput("");
+      setIdempotencyKey(generateIdempotencyKey());
       onOrderSuccess();
-      showToast(`Pesanan ${data.order.orderCode} berhasil dibuat!`, "success");
+
+      if (data.snapToken) {
+        openSnapPopup(data.snapToken, data.order.orderCode);
+      } else {
+        showToast(`Pesanan ${data.order.orderCode} berhasil dibuat!`, "success");
+      }
     } catch {
       showToast("Terjadi gangguan jaringan saat mengirim pesanan.", "error");
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleRetryPayment = async (mode: "MIDTRANS" | "CASH") => {
+    if (!activeOrder) return;
+    setIsRetryingPayment(true);
+    try {
+      const res = await fetch(
+        `/api/orders/${encodeURIComponent(activeOrder.orderCode)}/retry-payment`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode,
+            payment_method: mode === "CASH" ? "Cash" : "QRIS",
+          }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || "Gagal mengganti metode pembayaran.", "error");
+        return;
+      }
+
+      setActiveOrder(data.order);
+      setActiveSnapToken(data.snapToken || null);
+
+      if (mode === "CASH") {
+        showToast("Berhasil beralih ke Bayar Cash di Kasir.", "success");
+      } else if (data.snapToken) {
+        showToast("Metode pembayaran baru siap. Membuka Midtrans Snap...", "info");
+        openSnapPopup(data.snapToken, data.order.orderCode);
+      }
+    } catch {
+      showToast("Gagal menghubungi server.", "error");
+    } finally {
+      setIsRetryingPayment(false);
     }
   };
 
@@ -184,12 +377,19 @@ export function CartDrawer({
       })
       .join("\n");
 
+    const payLabel =
+      ord.paymentStatus === "PAID"
+        ? `LUNAS (${ord.paymentMethod})`
+        : ord.paymentMethod === "Cash"
+        ? "Cash di Kasir (Belum Bayar)"
+        : "Menunggu Pembayaran";
+
     const text = [
       `*PESANAN BARU — ${settings.cafeName}*`,
       `Kode Order: *${ord.orderCode}*`,
       `Nama: ${ord.customerName}`,
       `Tipe: ${ord.orderType}${ord.tableNumber ? ` (Meja ${ord.tableNumber})` : ""}`,
-      `Metode Bayar: ${ord.paymentMethod}`,
+      `Status Bayar: *${payLabel}*`,
       ``,
       `*Detail Pesanan:*`,
       itemLines,
@@ -207,6 +407,12 @@ export function CartDrawer({
     return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`;
   };
 
+  const formatCountdown = (secs: number) => {
+    const m = Math.floor(secs / 60);
+    const s = secs % 60;
+    return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -216,9 +422,13 @@ export function CartDrawer({
         <div className="px-5 py-4 border-b border-sand flex items-center justify-between bg-cream/70">
           <div>
             <h2 className="font-serif text-lg font-bold text-ink">
-              {receipt ? "Konfirmasi Pesanan" : "Keranjang Saya"}
+              {activeOrder
+                ? activeOrder.paymentStatus === "PENDING_PAYMENT"
+                  ? "Menunggu Pembayaran"
+                  : "Konfirmasi Pesanan"
+                : "Keranjang Saya"}
             </h2>
-            {!receipt && (
+            {!activeOrder && (
               <p className="text-xs text-ink-muted">
                 {items.reduce((s, i) => s + i.qty, 0)} item dipilih
               </p>
@@ -227,7 +437,8 @@ export function CartDrawer({
           <button
             type="button"
             onClick={() => {
-              setReceipt(null);
+              setActiveOrder(null);
+              setActiveSnapToken(null);
               onClose();
             }}
             className="p-2 rounded-full bg-white border border-sand text-ink-muted hover:text-ink transition-colors"
@@ -237,37 +448,153 @@ export function CartDrawer({
           </button>
         </div>
 
-        {/* Receipt View */}
-        {receipt ? (
+        {/* Order Status / Receipt View */}
+        {activeOrder ? (
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
-            <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-1.5">
-              <CheckCircle2 className="w-10 h-10 text-emerald-700 mx-auto" />
-              <p className="text-xs font-semibold uppercase tracking-wider text-emerald-800">
-                Pesanan Diterima
-              </p>
-              <p className="font-mono text-lg font-bold text-ink">{receipt.orderCode}</p>
-              <p className="text-xs text-ink-muted">{formatWibDateTime(receipt.createdAt)}</p>
-            </div>
+            {activeOrder.paymentStatus === "PENDING_PAYMENT" ? (
+              <>
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-2">
+                  <Clock className="w-9 h-9 text-amber-700 mx-auto" />
+                  <p className="text-xs font-bold uppercase tracking-wider text-amber-800">
+                    Menunggu Pembayaran Online
+                  </p>
+                  <p className="font-mono text-lg font-bold text-ink">{activeOrder.orderCode}</p>
+                  <p className="text-sm font-bold text-espresso">
+                    {formatRupiah(activeOrder.totalAmount)}
+                  </p>
+                  {remainingSeconds > 0 && (
+                    <p className="text-xs font-semibold text-amber-800">
+                      Batas waktu bayar: <span className="font-mono">{formatCountdown(remainingSeconds)}</span>
+                    </p>
+                  )}
+                  <p className="text-[11px] text-ink-muted">
+                    Status otomatis diperbarui setiap 3 detik setelah Anda membayar.
+                  </p>
+                </div>
 
+                {/* Sandbox Simulator Helper */}
+                {isSandboxMode && (
+                  <div className="p-4 rounded-2xl bg-sky-50 border border-sky-200 space-y-2.5">
+                    <div className="flex items-center gap-2 text-sky-900 font-bold text-xs uppercase tracking-wider">
+                      <AlertTriangle className="w-4 h-4 text-sky-700" />
+                      <span>Mode Sandbox Testing</span>
+                    </div>
+                    <p className="text-xs text-sky-900/80 leading-relaxed">
+                      Gunakan Midtrans Payment Simulator untuk menyimulasikan pembayaran QRIS / Virtual Account secara instan tanpa uang sungguhan.
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href="https://simulator.sandbox.midtrans.com"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-semibold transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Buka Midtrans Payment Simulator
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => syncOrderStatus(activeOrder.orderCode, false)}
+                        disabled={isSyncingStatus}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-sky-300 text-sky-900 text-xs font-semibold hover:bg-sky-100 disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isSyncingStatus ? "animate-spin" : ""}`} />
+                        Cek Status Sekarang
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  {activeSnapToken && (
+                    <button
+                      type="button"
+                      onClick={() => openSnapPopup(activeSnapToken, activeOrder.orderCode)}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-espresso hover:bg-espresso-hover text-white text-sm font-semibold transition-colors shadow-sm"
+                    >
+                      <CreditCard className="w-4 h-4" />
+                      Lanjutkan Pembayaran
+                    </button>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={isRetryingPayment}
+                      onClick={() => handleRetryPayment("MIDTRANS")}
+                      className="px-3 py-2.5 rounded-xl border border-sand bg-cream/60 hover:border-espresso text-xs font-semibold text-ink transition-colors disabled:opacity-50"
+                    >
+                      Ganti Channel Midtrans
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRetryingPayment}
+                      onClick={() => handleRetryPayment("CASH")}
+                      className="px-3 py-2.5 rounded-xl border border-sand bg-white hover:border-espresso text-xs font-semibold text-ink transition-colors disabled:opacity-50"
+                    >
+                      Bayar Cash di Kasir
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : activeOrder.paymentStatus === "EXPIRED" || activeOrder.paymentStatus === "FAILED" ? (
+              <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-2">
+                <AlertTriangle className="w-10 h-10 text-rose-600 mx-auto" />
+                <p className="text-xs font-bold uppercase text-rose-800">
+                  Pembayaran {activeOrder.paymentStatus === "EXPIRED" ? "Kedaluwarsa" : "Gagal"}
+                </p>
+                <p className="font-mono text-base font-bold text-ink">{activeOrder.orderCode}</p>
+                <p className="text-xs text-ink-muted">
+                  Stok pesanan telah dikembalikan ke katalog. Silakan buat pesanan baru.
+                </p>
+              </div>
+            ) : (
+              <div
+                className={`p-4 rounded-2xl border text-center space-y-1.5 ${
+                  activeOrder.paymentStatus === "PAID"
+                    ? "bg-emerald-50 border-emerald-200"
+                    : "bg-amber-50 border-amber-200"
+                }`}
+              >
+                <CheckCircle2
+                  className={`w-10 h-10 mx-auto ${
+                    activeOrder.paymentStatus === "PAID" ? "text-emerald-700" : "text-amber-700"
+                  }`}
+                />
+                <p
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    activeOrder.paymentStatus === "PAID" ? "text-emerald-800" : "text-amber-800"
+                  }`}
+                >
+                  {activeOrder.paymentStatus === "PAID"
+                    ? `LUNAS • ${activeOrder.paymentMethod}`
+                    : "Pesanan Diterima • Bayar Cash di Kasir"}
+                </p>
+                <p className="font-mono text-lg font-bold text-ink">{activeOrder.orderCode}</p>
+                <p className="text-xs text-ink-muted">{formatWibDateTime(activeOrder.createdAt)}</p>
+              </div>
+            )}
+
+            {/* Order Summary Card */}
             <div className="rounded-2xl border border-sand p-4 space-y-3 bg-cream/40 text-sm">
               <div className="flex justify-between">
                 <span className="text-ink-muted">Pelanggan</span>
-                <span className="font-semibold text-ink">{receipt.customerName}</span>
+                <span className="font-semibold text-ink">{activeOrder.customerName}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-ink-muted">Tipe Pesanan</span>
                 <span className="font-semibold text-ink">
-                  {receipt.orderType}
-                  {receipt.tableNumber ? ` • Meja ${receipt.tableNumber}` : ""}
+                  {activeOrder.orderType}
+                  {activeOrder.tableNumber ? ` • Meja ${activeOrder.tableNumber}` : ""}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-ink-muted">Pembayaran</span>
-                <span className="font-semibold text-ink">{receipt.paymentMethod}</span>
+                <span className="font-semibold text-ink">{activeOrder.paymentMethod}</span>
               </div>
 
               <div className="border-t border-sand pt-3 space-y-2">
-                {receipt.itemsJson.map((item, idx) => (
+                {activeOrder.itemsJson.map((item, idx) => (
                   <div key={idx} className="flex justify-between gap-2 text-xs">
                     <div>
                       <p className="font-semibold text-ink">
@@ -289,35 +616,38 @@ export function CartDrawer({
               <div className="border-t border-sand pt-3 space-y-1 text-xs">
                 <div className="flex justify-between text-ink-muted">
                   <span>Subtotal</span>
-                  <span>{formatRupiah(receipt.subtotal)}</span>
+                  <span>{formatRupiah(activeOrder.subtotal)}</span>
                 </div>
-                {receipt.discountAmount > 0 && (
+                {activeOrder.discountAmount > 0 && (
                   <div className="flex justify-between text-emerald-700 font-medium">
-                    <span>Diskon ({receipt.voucherCode})</span>
-                    <span>-{formatRupiah(receipt.discountAmount)}</span>
+                    <span>Diskon ({activeOrder.voucherCode})</span>
+                    <span>-{formatRupiah(activeOrder.discountAmount)}</span>
                   </div>
                 )}
                 <div className="flex justify-between text-base font-bold text-espresso pt-1">
                   <span>Total Bayar</span>
-                  <span>{formatRupiah(receipt.totalAmount)}</span>
+                  <span>{formatRupiah(activeOrder.totalAmount)}</span>
                 </div>
               </div>
             </div>
 
-            <a
-              href={buildWhatsappUrl(receipt)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors shadow-sm"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Kirim Ringkasan ke WhatsApp Kasir
-            </a>
+            {(activeOrder.paymentStatus === "PAID" || activeOrder.paymentMethod === "Cash") && (
+              <a
+                href={buildWhatsappUrl(activeOrder)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold transition-colors shadow-sm"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Kirim Ringkasan ke WhatsApp Kasir
+              </a>
+            )}
 
             <button
               type="button"
               onClick={() => {
-                setReceipt(null);
+                setActiveOrder(null);
+                setActiveSnapToken(null);
                 onClose();
               }}
               className="w-full px-5 py-3 rounded-xl border border-sand text-sm font-semibold text-ink hover:bg-cream transition-colors"
@@ -499,10 +829,10 @@ export function CartDrawer({
                 )}
               </div>
 
-              {/* Customer Info */}
+              {/* Customer Info & Payment Method */}
               <div className="space-y-3">
                 <label className="block text-xs font-bold uppercase tracking-wider text-ink-muted">
-                  Data Pemesan & Pembayaran
+                  Data Pemesan &amp; Metode Pembayaran
                 </label>
                 <input
                   type="text"
@@ -521,18 +851,22 @@ export function CartDrawer({
                   className="w-full px-3.5 py-2.5 rounded-xl border border-sand bg-white text-sm focus:outline-none focus:border-espresso"
                 />
                 <div className="grid grid-cols-3 gap-2">
-                  {(["QRIS", "Cash", "Transfer"] as const).map((pm) => (
+                  {[
+                    { value: "QRIS" as const, label: "QRIS / E-Wallet" },
+                    { value: "Transfer" as const, label: "Virtual Account" },
+                    { value: "Cash" as const, label: "Cash (Kasir)" },
+                  ].map((pm) => (
                     <button
-                      key={pm}
+                      key={pm.value}
                       type="button"
-                      onClick={() => setPaymentMethod(pm)}
-                      className={`py-2 px-3 rounded-xl border text-xs font-semibold transition-all ${
-                        paymentMethod === pm
+                      onClick={() => setPaymentMethod(pm.value)}
+                      className={`py-2 px-2 rounded-xl border text-xs font-semibold transition-all ${
+                        paymentMethod === pm.value
                           ? "bg-espresso text-white border-espresso"
                           : "bg-white text-ink border-sand hover:border-caramel"
                       }`}
                     >
-                      {pm}
+                      {pm.label}
                     </button>
                   ))}
                 </div>
@@ -588,4 +922,3 @@ export function CartDrawer({
     </div>
   );
 }
-

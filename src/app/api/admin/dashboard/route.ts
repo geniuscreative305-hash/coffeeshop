@@ -15,7 +15,6 @@ export async function GET(request: Request) {
     const startParam = searchParams.get("start");
     const endParam = searchParams.get("end");
 
-    // Default to today in Asia/Jakarta
     const todayKey = getJakartaDateKey(new Date());
     const defaultDate = `${todayKey.slice(0, 4)}-${todayKey.slice(4, 6)}-${todayKey.slice(6, 8)}`;
     const startDate = new Date(`${startParam || defaultDate}T00:00:00+07:00`);
@@ -32,6 +31,8 @@ export async function GET(request: Request) {
     let netRevenue = 0;
     let completedCount = 0;
     let activeCount = 0;
+    let unpaidAmount = 0;
+    let unpaidCount = 0;
 
     const categoryTotals = new Map<string, number>();
     const paymentTotals = new Map<string, { total: number; count: number }>();
@@ -41,7 +42,8 @@ export async function GET(request: Request) {
         activeCount += 1;
       }
 
-      if (ord.orderStatus !== "Cancelled") {
+      // Closing shift financial calculations ONLY include PAID orders
+      if (ord.paymentStatus === "PAID" && ord.orderStatus !== "Cancelled") {
         grossRevenue += ord.subtotal;
         totalDiscount += ord.discountAmount;
         netRevenue += ord.totalAmount;
@@ -58,6 +60,12 @@ export async function GET(request: Request) {
         pEntry.total += ord.totalAmount;
         pEntry.count += 1;
         paymentTotals.set(ord.paymentMethod, pEntry);
+      } else if (
+        (ord.paymentStatus === "UNPAID" || ord.paymentStatus === "PENDING_PAYMENT") &&
+        ord.orderStatus !== "Cancelled"
+      ) {
+        unpaidAmount += ord.totalAmount;
+        unpaidCount += 1;
       }
     }
 
@@ -72,6 +80,8 @@ export async function GET(request: Request) {
         netRevenue,
         completedCount,
         activeCount,
+        unpaidAmount,
+        unpaidCount,
         totalOrders: rows.length,
       },
       byCategory: Array.from(categoryTotals.entries()).map(([category, total]) => ({
@@ -90,4 +100,3 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Gagal memuat ringkasan dashboard." }, { status: 500 });
   }
 }
-

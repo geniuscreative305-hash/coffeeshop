@@ -1,10 +1,17 @@
 import { NextResponse } from "next/server";
 import { revalidateTag } from "next/cache";
 import { eq, sql } from "drizzle-orm";
-import { db, orders, products, auditLogs } from "@/db";
+import { db, orders, auditLogs } from "@/db";
 import { getAdminSession } from "@/lib/auth";
 
-const ALLOWED_STATUSES = ["Pending", "Brewing", "Ready", "Completed", "Cancelled"] as const;
+const ALLOWED_STATUSES = [
+  "AWAITING_PAYMENT",
+  "Pending",
+  "Brewing",
+  "Ready",
+  "Completed",
+  "Cancelled",
+] as const;
 type OrderStatus = (typeof ALLOWED_STATUSES)[number];
 
 export async function PATCH(
@@ -20,8 +27,52 @@ export async function PATCH(
     const { id } = await context.params;
     const orderId = Number(id);
     const body = await request.json();
-    const newStatus = body.orderStatus as OrderStatus;
 
+    // 1. One-click Confirm Cash Paid
+    if (body.action === "confirm_cash_paid") {
+      const updated = await db.transaction(async (tx) => {
+        const [existing] = await tx
+          .select()
+          .from(orders)
+          .where(eq(orders.id, orderId))
+          .limit(1);
+
+        if (!existing) throw new Error("Pesanan tidak ditemukan.");
+        if (existing.paymentStatus === "PAID") return existing;
+
+        const [nextOrder] = await tx
+          .update(orders)
+          .set({
+            paymentStatus: "PAID",
+            paidAt: new Date(),
+            orderStatus:
+              existing.orderStatus === "AWAITING_PAYMENT"
+                ? "Pending"
+                : existing.orderStatus,
+          })
+          .where(eq(orders.id, orderId))
+          .returning();
+
+        await tx.insert(auditLogs).values({
+          actorName: session.name,
+          actionType: "CASH_PAYMENT_CONFIRMED",
+          targetEntity: existing.orderCode,
+          detailsJson: {
+            before: { paymentStatus: existing.paymentStatus },
+            after: { paymentStatus: "PAID" },
+            note: "Kasir mengonfirmasi pembayaran tunai (Cash) diterima.",
+          },
+        });
+
+        return nextOrder;
+      });
+
+      revalidateTag("catalog");
+      return NextResponse.json({ order: updated });
+    }
+
+    // 2. Order Status Update
+    const newStatus = body.orderStatus as OrderStatus;
     if (!ALLOWED_STATUSES.includes(newStatus)) {
       return NextResponse.json({ error: "Status pesanan tidak valid." }, { status: 400 });
     }
@@ -80,4 +131,3 @@ export async function PATCH(
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
-

@@ -6,6 +6,7 @@ import { Pool } from "@neondatabase/serverless";
 
 /**
  * Idempotent, non-destructive schema migration script.
+ * Uses CREATE TABLE IF NOT EXISTS and ALTER TABLE ... ADD COLUMN IF NOT EXISTS.
  * Never executes DROP TABLE or deletes existing transactional data.
  */
 async function migrate() {
@@ -22,26 +23,34 @@ async function migrate() {
     await pool.query(`
       DO $$ BEGIN
         CREATE TYPE discount_type AS ENUM ('percentage', 'fixed');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
+      EXCEPTION WHEN duplicate_object THEN null;
       END $$;
 
       DO $$ BEGIN
         CREATE TYPE order_type AS ENUM ('Dine-In', 'Pickup', 'Delivery');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
+      EXCEPTION WHEN duplicate_object THEN null;
       END $$;
 
       DO $$ BEGIN
         CREATE TYPE payment_method AS ENUM ('Cash', 'QRIS', 'Transfer');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
+      EXCEPTION WHEN duplicate_object THEN null;
       END $$;
 
       DO $$ BEGIN
-        CREATE TYPE order_status AS ENUM ('Pending', 'Brewing', 'Ready', 'Completed', 'Cancelled');
-      EXCEPTION
-        WHEN duplicate_object THEN null;
+        CREATE TYPE order_status AS ENUM ('AWAITING_PAYMENT', 'Pending', 'Brewing', 'Ready', 'Completed', 'Cancelled');
+      EXCEPTION WHEN duplicate_object THEN null;
+      END $$;
+
+      ALTER TYPE order_status ADD VALUE IF NOT EXISTS 'AWAITING_PAYMENT' BEFORE 'Pending';
+
+      DO $$ BEGIN
+        CREATE TYPE payment_status AS ENUM ('UNPAID', 'PENDING_PAYMENT', 'PAID', 'FAILED', 'EXPIRED', 'REFUNDED');
+      EXCEPTION WHEN duplicate_object THEN null;
+      END $$;
+
+      DO $$ BEGIN
+        CREATE TYPE payment_tx_status AS ENUM ('PENDING', 'SETTLEMENT', 'CANCELLED', 'EXPIRED', 'DENY', 'FAILURE');
+      EXCEPTION WHEN duplicate_object THEN null;
       END $$;
 
       CREATE TABLE IF NOT EXISTS categories (
@@ -123,9 +132,37 @@ async function migrate() {
         discount_amount INTEGER NOT NULL DEFAULT 0,
         total_amount INTEGER NOT NULL,
         payment_method payment_method NOT NULL DEFAULT 'Cash',
+        payment_status payment_status NOT NULL DEFAULT 'UNPAID',
+        paid_at TIMESTAMPTZ,
+        payment_expires_at TIMESTAMPTZ,
+        idempotency_key VARCHAR(120) UNIQUE,
         order_status order_status NOT NULL DEFAULT 'Pending',
         notes TEXT,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+
+      -- Safe non-destructive column additions for existing orders table
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_status payment_status NOT NULL DEFAULT 'UNPAID';
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS payment_expires_at TIMESTAMPTZ;
+      ALTER TABLE orders ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(120);
+
+      CREATE UNIQUE INDEX IF NOT EXISTS orders_idempotency_key_idx ON orders (idempotency_key) WHERE idempotency_key IS NOT NULL;
+
+      CREATE TABLE IF NOT EXISTS payment_transactions (
+        id SERIAL PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+        midtrans_order_id VARCHAR(64) NOT NULL UNIQUE,
+        attempt_number INTEGER NOT NULL DEFAULT 1,
+        snap_token TEXT,
+        snap_redirect_url TEXT,
+        gateway_transaction_id VARCHAR(120),
+        payment_channel VARCHAR(64),
+        gross_amount INTEGER NOT NULL,
+        status payment_tx_status NOT NULL DEFAULT 'PENDING',
+        raw_webhook_json JSONB,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
       CREATE TABLE IF NOT EXISTS audit_logs (

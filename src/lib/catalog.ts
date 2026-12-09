@@ -10,6 +10,7 @@ import {
   vouchers,
   cafeTables,
 } from "@/db";
+import { releaseExpiredOrders } from "@/lib/payment-sync";
 
 export interface CatalogVariant {
   id: number;
@@ -109,6 +110,7 @@ async function fetchCatalogFromDb(): Promise<PublicCatalogData> {
   }
 
   try {
+    await releaseExpiredOrders();
     const [catRows, prodRows, variantRows, promoRows, voucherRows, tableRows, settingsRows] =
       await Promise.all([
         db

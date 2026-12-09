@@ -77,12 +77,14 @@
 ## ZONA BAWAH: MASTER CONTEXT & LOGIKA SISTEM TERKINI (LIVING CONTEXT)
 
 - **Status Arsitektur & Lingkungan Aktif:**
-  - Aplikasi Next.js 15 (App Router) + TypeScript + Tailwind CSS + Neon Serverless PostgreSQL (Drizzle ORM) telah selesai dibangun dan lulus `npx tsc --noEmit` serta `npm run build` tanpa error.
+  - Aplikasi Next.js 15 (App Router) + TypeScript + Tailwind CSS + Neon Serverless PostgreSQL (Drizzle ORM) + Midtrans Snap Payment Gateway.
   - Storage media mendukung Vercel Blob (utama), Cloudflare R2 S3-compatible adapter, dan fallback lokal `/public/uploads` saat development.
 - **Skema Kolom Database Terkini:**
-  - 9 tabel relasional utama + `admin_users` di `src/db/schema.ts`, migrasi idempoten di `src/db/migrate.ts`, dan seed idempoten di `src/db/seed.ts`.
+  - 11 tabel relasional (`categories`, `products`, `product_variants`, `cafe_tables`, `promos`, `vouchers`, `orders` [+ `payment_status`, `paid_at`, `payment_expires_at`, `idempotency_key`], `payment_transactions`, `audit_logs`, `store_settings`, `admin_users`) di `src/db/schema.ts`, migrasi aman non-destruktif di `src/db/migrate.ts`, dan seed idempoten di `src/db/seed.ts`.
 - **Logika Bisnis & Formula Hitung Berlaku:**
-  - Mata uang IDR (`Rp`), zona waktu `Asia/Jakarta`, order code `ORD-YYYYMMDD-XXXX` (MAX + 1 per hari dalam transaksi DB), voucher `percentage` (dengan `max_discount_amount`) & `fixed`, stok terbatas otomatis berkurang saat order dan otomatis kembali saat `Cancelled`.
+  - Mata uang IDR (`Rp`), zona waktu `Asia/Jakarta`, order code `ORD-YYYYMMDD-XXXX` (MAX + 1 per hari dalam transaksi DB), voucher `percentage` & `fixed`, stok terbatas otomatis berkurang saat checkout/reservasi dan otomatis kembali saat `Cancelled` atau pembayaran `EXPIRED`.
+  - Integrasi Midtrans Snap: checkout idempoten (`/api/orders/checkout`), retry/ganti metode tanpa double-charge (`/api/orders/[orderCode]/retry-payment`), webhook terverifikasi SHA512 (`/api/webhooks/midtrans`), active status sync (`/api/orders/[orderCode]/status`) + auto-polling 3 detik, dan lazy expiry sweeper (`releaseExpiredOrders`). Closing shift dashboard & ekspor hanya menghitung omzet transaksi berstatus `PAID`.
 - **Log Pembaruan Resmi:**
   - *2026-11-25:* Implementasi penuh seluruh modul storefront adaptif, API transaksi atomik, direct image upload auto center-crop (`1:1` & `16:9`), panel `/admin` terisolasi, print isolation A4/A5 (`#printable-sheet`), dan verifikasi `npm run build` sukses.
+  - *2026-12-09:* Upgrade Midtrans Snap Payment Gateway (idempoten, anti-double charge `{order_code}-ATT{n}`, retry/switch ke Cash, webhook SHA512, active status polling + Sandbox Simulator helper, konfirmasi cash kasir, dan pemisahan omzet `PAID` vs `UNPAID`/`PENDING_PAYMENT` di `/admin`).
 

@@ -16,11 +16,28 @@ export const discountTypeEnum = pgEnum("discount_type", ["percentage", "fixed"])
 export const orderTypeEnum = pgEnum("order_type", ["Dine-In", "Pickup", "Delivery"]);
 export const paymentMethodEnum = pgEnum("payment_method", ["Cash", "QRIS", "Transfer"]);
 export const orderStatusEnum = pgEnum("order_status", [
+  "AWAITING_PAYMENT",
   "Pending",
   "Brewing",
   "Ready",
   "Completed",
   "Cancelled",
+]);
+export const paymentStatusEnum = pgEnum("payment_status", [
+  "UNPAID",
+  "PENDING_PAYMENT",
+  "PAID",
+  "FAILED",
+  "EXPIRED",
+  "REFUNDED",
+]);
+export const paymentTxStatusEnum = pgEnum("payment_tx_status", [
+  "PENDING",
+  "SETTLEMENT",
+  "CANCELLED",
+  "EXPIRED",
+  "DENY",
+  "FAILURE",
 ]);
 
 // Types for JSONB columns
@@ -136,12 +153,35 @@ export const orders = pgTable("orders", {
   discountAmount: integer("discount_amount").notNull().default(0),
   totalAmount: integer("total_amount").notNull(),
   paymentMethod: paymentMethodEnum("payment_method").notNull().default("Cash"),
+  paymentStatus: paymentStatusEnum("payment_status").notNull().default("UNPAID"),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+  paymentExpiresAt: timestamp("payment_expires_at", { withTimezone: true }),
+  idempotencyKey: varchar("idempotency_key", { length: 120 }).unique(),
   orderStatus: orderStatusEnum("order_status").notNull().default("Pending"),
   notes: text("notes"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// 8. audit_logs
+// 8. payment_transactions (One-to-Many with orders)
+export const paymentTransactions = pgTable("payment_transactions", {
+  id: serial("id").primaryKey(),
+  orderId: integer("order_id")
+    .notNull()
+    .references(() => orders.id, { onDelete: "cascade" }),
+  midtransOrderId: varchar("midtrans_order_id", { length: 64 }).notNull().unique(),
+  attemptNumber: integer("attempt_number").notNull().default(1),
+  snapToken: text("snap_token"),
+  snapRedirectUrl: text("snap_redirect_url"),
+  gatewayTransactionId: varchar("gateway_transaction_id", { length: 120 }),
+  paymentChannel: varchar("payment_channel", { length: 64 }),
+  grossAmount: integer("gross_amount").notNull(),
+  status: paymentTxStatusEnum("status").notNull().default("PENDING"),
+  rawWebhookJson: jsonb("raw_webhook_json").$type<Record<string, unknown> | null>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// 9. audit_logs
 export const auditLogs = pgTable("audit_logs", {
   id: serial("id").primaryKey(),
   actorName: varchar("actor_name", { length: 120 }).notNull(),
@@ -151,7 +191,7 @@ export const auditLogs = pgTable("audit_logs", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-// 9. store_settings
+// 10. store_settings
 export const storeSettings = pgTable("store_settings", {
   id: integer("id").primaryKey().default(1),
   cafeName: varchar("cafe_name", { length: 160 }).notNull(),
@@ -163,7 +203,7 @@ export const storeSettings = pgTable("store_settings", {
   isOpenNow: boolean("is_open_now").notNull().default(true),
 });
 
-// 10. admin_users (for secure /admin cookie auth)
+// 11. admin_users
 export const adminUsers = pgTable("admin_users", {
   id: serial("id").primaryKey(),
   email: varchar("email", { length: 160 }).notNull().unique(),
@@ -189,5 +229,16 @@ export const productVariantsRelations = relations(productVariants, ({ one }) => 
   product: one(products, {
     fields: [productVariants.productId],
     references: [products.id],
+  }),
+}));
+
+export const ordersRelations = relations(orders, ({ many }) => ({
+  paymentTransactions: many(paymentTransactions),
+}));
+
+export const paymentTransactionsRelations = relations(paymentTransactions, ({ one }) => ({
+  order: one(orders, {
+    fields: [paymentTransactions.orderId],
+    references: [orders.id],
   }),
 }));
