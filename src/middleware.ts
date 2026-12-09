@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { neon } from "@neondatabase/serverless";
-import { ADMIN_COOKIE_NAME, verifyAdminToken } from "@/lib/auth";
+import { ADMIN_COOKIE_NAME, verifyAdminToken } from "@/lib/jwt";
 
 const HONEYPOT_PATTERNS = [
   "/wp-admin",

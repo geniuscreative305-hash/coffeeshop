@@ -1,57 +1,22 @@
-import { SignJWT, jwtVerify } from "jose";
+import crypto from "crypto";
 import { cookies } from "next/headers";
 import { and, eq, gt } from "drizzle-orm";
 import { db, adminSessions } from "@/db";
+import {
+  ADMIN_COOKIE_NAME,
+  signAdminToken,
+  verifyAdminToken,
+  type AdminSessionPayload,
+} from "@/lib/jwt";
 
-export const ADMIN_COOKIE_NAME = "bb_admin_session";
+export {
+  ADMIN_COOKIE_NAME,
+  signAdminToken,
+  verifyAdminToken,
+  type AdminSessionPayload,
+};
+
 const SESSION_DURATION_MS = 24 * 60 * 60 * 1000;
-
-export interface AdminSessionPayload {
-  sub: string;
-  email: string;
-  name: string;
-  sessionId?: string;
-}
-
-function getJwtSecret(): Uint8Array {
-  const secret = process.env.JWT_SECRET || "dev-fallback-secret-change-in-production-32chars";
-  return new TextEncoder().encode(secret);
-}
-
-export async function signAdminToken(payload: AdminSessionPayload): Promise<string> {
-  const builder = new SignJWT({
-    email: payload.email,
-    name: payload.name,
-  })
-    .setProtectedHeader({ alg: "HS256" })
-    .setSubject(payload.sub)
-    .setIssuedAt()
-    .setExpirationTime("24h");
-
-  if (payload.sessionId) {
-    builder.setJti(payload.sessionId);
-  }
-
-  return builder.sign(getJwtSecret());
-}
-
-/**
- * Edge-safe JWT cryptographic verification (used by middleware & server helpers).
- */
-export async function verifyAdminToken(token: string): Promise<AdminSessionPayload | null> {
-  try {
-    const { payload } = await jwtVerify(token, getJwtSecret());
-    if (!payload.sub || !payload.email) return null;
-    return {
-      sub: String(payload.sub),
-      email: String(payload.email),
-      name: String(payload.name || "Admin"),
-      sessionId: payload.jti ? String(payload.jti) : undefined,
-    };
-  } catch {
-    return null;
-  }
-}
 
 export async function createAdminSessionRecord(params: {
   adminIdentifier: string;
@@ -99,7 +64,6 @@ export async function getAdminSession(): Promise<AdminSessionPayload | null> {
   if (!decoded) return null;
 
   if (!decoded.sessionId) {
-    // Require session-tracked tokens after security upgrade
     return null;
   }
 
@@ -122,7 +86,6 @@ export async function getAdminSession(): Promise<AdminSessionPayload | null> {
 
     if (!sessionRow) return null;
 
-    // Best-effort heartbeat update
     db.update(adminSessions)
       .set({ lastActiveAt: new Date() })
       .where(eq(adminSessions.id, sessionRow.id))
